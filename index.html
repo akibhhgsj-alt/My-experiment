@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Hand Controlled 3D Particles</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
+    #canvas-container { position: fixed; inset: 0; }
+    #video {
+      position: fixed;
+      width: 240px;
+      height: 180px;
+      bottom: 10px;
+      right: 10px;
+      border-radius: 12px;
+      border: 2px solid rgba(255,255,255,0.4);
+      object-fit: cover;
+      transform: scaleX(-1); /* mirror */
+    }
+    #ui {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      padding: 8px 12px;
+      background: rgba(0,0,0,0.4);
+      border-radius: 8px;
+      font-size: 13px;
+      max-width: 260px;
+    }
+    #ui span {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(255,255,255,0.12);
+      margin-left: 4px;
+      font-weight: 600;
+    }
+  </style>
+  <script src="https://unpkg.com/three@0.164.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"></script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+  <video id="video" autoplay playsinline muted></video>
+
+  <div id="ui">
+    Hand‑controlled 3D particles<br />
+    Gesture hints:
+    <ul>
+      <li>Move hand left / right to rotate cloud.</li>
+      <li>Move hand up / down to expand / shrink.</li>
+      <li>Open / close hand to switch shape + color.</li>
+    </ul>
+    Shape: <span id="shapeLabel">sphere</span>
+  </div>
+
+  <script>
+    // -------- THREE.JS SETUP --------
+    const container = document.getElementById('canvas-container');
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000000);
+
+    const camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000
+    );
+    camera.position.set(0, 0, 80);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+    scene.add(ambient);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(5, 10, 7);
+    scene.add(dir);
+
+    // Particle data
+    const PARTICLE_COUNT = 3000;
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const basePositions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const material = new THREE.PointsMaterial({
+      size: 0.7,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending
+    });
+
+    const points = new THREE.Points(geometry, material);
+    scene.add(points);
+
+    let shapeIndex = 0; // 0 sphere, 1 heart, 2 saturn, 3 fireworks
+    const shapeLabel = document.getElementById('shapeLabel');
+
+    function randomColor() {
+      const c = new THREE.Color();
+      c.setHSL(Math.random(), 0.6, 0.6);
+      return c;
+    }
+
+    function colorizeAll() {
+      const c = randomColor();
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        colors[i * 3 + 0] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      }
+      geometry.attributes.color.needsUpdate = true;
+    }
+
+    function createSphereTemplate() {
+      const radius = 20;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const u = Math.random();
+        const v = Math.random();
+        const theta = 2 * Math.PI * u;
+        const phi = Math.acos(2 * v - 1);
+        const r = radius * Math.cbrt(Math.random());
+        const x = r * Math.sin(phi) * Math.cos(theta);
+        const y = r * Math.sin(phi) * Math.sin(theta);
+        const z = r * Math.cos(phi);
+        basePositions[i * 3 + 0] = x;
+        basePositions[i * 3 + 1] = y;
+        basePositions[i * 3 + 2] = z;
+      }
+      shapeLabel.textContent = 'sphere';
+    }
+
+    function createHeartTemplate() {
+      const scale = 15;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const t = (Math.random() * 2 - 1) * Math.PI;
+        const s = (Math.random() * 2 - 1) * Math.PI;
+        const x = 16 * Math.pow(Math.sin(t), 3);
+        const y =
+          13 * Math.cos(t) -
+          5 * Math.cos(2 * t) -
+          2 * Math.cos(3 * t) -
+          Math.cos(4 * t);
+        const z = 4 * Math.sin(s);
+        basePositions[i * 3 + 0] = (x / 16) * scale;
+        basePositions[i * 3 + 1] = (y / 16) * scale;
+        basePositions[i * 3 + 2] = z;
+      }
+      shapeLabel.textContent = 'heart';
+    }
+
+    function createSaturnTemplate() {
+      const ringRadius = 22;
+      const ringThickness = 5;
+      const sphereRadius = 10;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        if (i < PARTICLE_COUNT * 0.6) {
+          const angle = Math.random() * Math.PI * 2;
+          const r = ringRadius + (Math.random() - 0.5) * ringThickness;
+          const x = r * Math.cos(angle);
+          const y = (Math.random() - 0.5) * 4;
+          const z = r * Math.sin(angle);
+          basePositions[i * 3 + 0] = x;
+          basePositions[i * 3 + 1] = y;
+          basePositions[i * 3 + 2] = z;
+        } else {
+          const u = Math.random();
+          const v = Math.random();
+          const theta = 2 * Math.PI * u;
+          const phi = Math.acos(2 * v - 1);
+          const r = sphereRadius * Math.cbrt(Math.random());
+          const x = r * Math.sin(phi) * Math.cos(theta);
+          const y = r * Math.sin(phi) * Math.sin(theta);
+          const z = r * Math.cos(phi);
+          basePositions[i * 3 + 0] = x;
+          basePositions[i * 3 + 1] = y;
+          basePositions[i * 3 + 2] = z;
+        }
+      }
+      shapeLabel.textContent = 'saturn';
+    }
+
+    function createFireworksTemplate() {
+      const radius = 2;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const theta = Math.random() * 2 * Math.PI;
+        const phi = Math.acos(2 * Math.random() - 1);
+        const r = radius * Math.random();
+        const x = r * Math.sin(phi) * Math.cos(theta);
+        const y = r * Math.sin(phi) * Math.sin(theta);
+        const z = r * Math.cos(phi);
+        basePositions[i * 3 + 0] = x;
+        basePositions[i * 3 + 1] = y;
+        basePositions[i * 3 + 2] = z;
+      }
+      shapeLabel.textContent = 'fireworks';
+    }
+
+    function setShape(idx) {
+      shapeIndex = idx % 4;
+      if (shapeIndex === 0) createSphereTemplate();
+      else if (shapeIndex === 1) createHeartTemplate();
+      else if (shapeIndex === 2) createSaturnTemplate();
+      else createFireworksTemplate();
+      colorizeAll();
+    }
+
+    setShape(0);
+
+    let expansionFactor = 1;
+    let rotationSpeedX = 0;
+    let rotationSpeedY = 0;
+    let fireworksTime = 0;
+
+    function updateParticles(dt) {
+      fireworksTime += dt;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        let bx = basePositions[i * 3 + 0];
+        let by = basePositions[i * 3 + 1];
+        let bz = basePositions[i * 3 + 2];
+
+        // Simple fireworks outward motion
+        if (shapeIndex === 3) {
+          const t = fireworksTime * 0.9;
+          const factor = 1 + t * 4;
+          bx *= factor;
+          by *= factor;
+          bz *= factor;
+        }
+
+        positions[i * 3 + 0] = bx * expansionFactor;
+        positions[i * 3 + 1] = by * expansionFactor;
+        positions[i * 3 + 2] = bz * expansionFactor;
+      }
+      geometry.attributes.position.needsUpdate = true;
+    }
+
+    // -------- HAND TRACKING (MEDIAPIPE HANDS) --------
+    const videoElement = document.getElementById('video');
+
+    let lastHandOpen = false;
+    let lastGestureSwitchTime = 0;
+
+    function isHandOpen(landmarks) {
+      // Very rough: compare distance between wrist and tip of middle finger.
+      const wrist = landmarks[0];
+      const middleTip = landmarks[12];
+      // Using normalized coordinates, z is less reliable/useful for this simple check
+      const dx = middleTip.x - wrist.x;
+      const dy = middleTip.y - wrist.y;
+      // const dz = middleTip.z - wrist.z;
+      // const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const dist = Math.sqrt(dx * dx + dy * dy); // Using 2D distance for simplicity
+      
+      // Threshold depends on normalized coordinates, 0.2 is a reasonable guess
+      return dist > 0.15; // Adjusted threshold slightly
+    }
+
+    // Made onResults async to handle potential future async needs, though mediapipe.js is synchronous
+    function onResults(results) {
+      const now = performance.now();
+      if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        rotationSpeedX *= 0.93;
+        rotationSpeedY *= 0.93;
+        return;
+      }
+
+      const hand = results.multiHandLandmarks[0];
+      const handOpen = isHandOpen(hand);
+
+      // Use average x,y of all landmarks as hand center
+      let avgX = 0, avgY = 0;
+      for (let p of hand) {
+        avgX += p.x;
+        avgY += p.y;
+      }
+      avgX /= hand.length;
+      avgY /= hand.length;
+
+      // MediaPipe: (0,0) top-left, (1,1) bottom-right. Mirror horizontally to match video.
+      const normX = 1 - avgX;
+      const normY = avgY;
+
+      // Map to rotation speed and expansion
+      const centeredX = normX - 0.5;
+      const centeredY = normY - 0.5;
+
+      rotationSpeedY = centeredX * 1.5;
+      // Hand up (low Y value) = bigger expansion
+      expansionFactor = 0.4 + (1 - normY) * 1.2; 
+      
+      // Clamp expansion factor to a reasonable range
+      expansionFactor = Math.min(Math.max(expansionFactor, 0.4), 2.0);
+
+
+      // Detect open/close toggle with cooldown
+      if (handOpen !== lastHandOpen && now - lastGestureSwitchTime > 600) {
+        lastGestureSwitchTime = now;
+        lastHandOpen = handOpen;
+        // Trigger shape change only on CLOSE (handOpen becomes false)
+        if (!handOpen) { 
+          setShape(shapeIndex + 1);
+          fireworksTime = 0;
+        }
+      }
+      // Update lastHandOpen to current state for the next check
+      lastHandOpen = handOpen;
+    }
+
+    const hands = new Hands({
+      locateFile: (file) =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    
+    // Updated setOptions: removed deprecated modelComplexity
+    hands.setOptions({
+      maxNumHands: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7,
+      // Added static_image_mode to ensure video stream processing
+      static_image_mode: false 
+    });
+    
+    hands.onResults(onResults);
+
+    // Initializing Camera feed
+    const cameraFeed = new Camera(videoElement, {
+      onFrame: async () => {
+        // Await is crucial here for MediaPipe to process the frame
+        await hands.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480
+    });
+    
+    // Start the camera feed
+    cameraFeed.start().then(() => {
+        console.log("Camera started successfully.");
+    }).catch(error => {
+        console.error("Failed to start camera:", error);
+        // Display an error message to the user if camera fails to start
+        document.getElementById('ui').innerHTML += `<br/><span style="color:red;">Error: Camera failed to start. Check permissions.</span>`;
+    });
+
+
+    // -------- ANIMATION LOOP --------
+    let lastTime = performance.now();
+    function animate() {
+      requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      points.rotation.y += rotationSpeedY * dt;
+      points.rotation.x += rotationSpeedX * dt;
+
+      updateParticles(dt);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
